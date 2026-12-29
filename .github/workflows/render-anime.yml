@@ -103,22 +103,24 @@ jobs:
               "engine": os.environ.get("ENGINE", "anime3d"),
               "aspect": os.environ.get("ASPECT", "9:16"),
               "mood": "co-tich",
-              "script": """TÊN: Chàng Tiều Phu Và Chiếc Rìu Vàng
-KHUNG: 9:16
-NHẠC: co-tich
-VAI: Khoai = chàng trai nghèo; Bụt = ông Bụt; Mẹ = mẹ nghèo
-
-CẢNH: bến sông, chiều | Khoai
-[Khoai: ôm đầu, sốc]
-KỂ: Chiều buông mây hồng rực rỡ trên bến sông vắng, chàng tiều phu lỡ tay làm rơi chiếc rìu xuống nước.
-Khoai (khóc, quỳ): Trời ơi! Nhà con chỉ có mỗi chiếc rìu sắt ấy thôi!
-VÀO: Bụt (hiền, làm phép, hào quang)
-Bụt (hiền, làm phép, cầm quả cầu phép): Vì sao con khóc? Để ta giúp con tìm lại nhé.
-Bụt (cười, cầm rìu vàng): Chiếc rìu vàng này có phải của con không?
-Khoai (buồn): Dạ không, rìu của con bằng sắt thôi ạ.
-Bụt (cười): Con thật thà lắm! Ta tặng con cả ba chiếc!
-
-KẾT: NGƯỜI THẬT THÀ | KHÔNG BAO GIỜ THIỆT"""
+              "script": "\n".join([
+                "TÊN: Chàng Tiều Phu Và Chiếc Rìu Vàng",
+                "KHUNG: 9:16",
+                "NHẠC: co-tich",
+                "VAI: Khoai = chàng trai nghèo; Bụt = ông Bụt; Mẹ = mẹ nghèo",
+                "",
+                "CẢNH: bến sông, chiều | Khoai",
+                "[Khoai: ôm đầu, sốc]",
+                "KỂ: Chiều buông mây hồng rực rỡ trên bến sông vắng, chàng tiều phu lỡ tay làm rơi chiếc rìu xuống nước.",
+                "Khoai (khóc, quỳ): Trời ơi! Nhà con chỉ có mỗi chiếc rìu sắt ấy thôi!",
+                "VÀO: Bụt (hiền, làm phép, hào quang)",
+                "Bụt (hiền, làm phép, cầm quả cầu phép): Vì sao con khóc? Để ta giúp con tìm lại nhé.",
+                "Bụt (cười, cầm rìu vàng): Chiếc rìu vàng này có phải của con không?",
+                "Khoai (buồn): Dạ không, rìu của con bằng sắt thôi ạ.",
+                "Bụt (cười): Con thật thà lắm! Ta tặng con cả ba chiếc!",
+                "",
+                "KẾT: NGƯỜI THẬT THÀ | KHÔNG BAO GIỜ THIỆT",
+              ])
             }
           job["engine"] = os.environ.get("ENGINE") or job.get("engine", "anime3d")
           job["aspect"] = os.environ.get("ASPECT") or job.get("aspect", "9:16")
