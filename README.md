@@ -1,43 +1,19 @@
-# AnimaCode Studio — Xưởng Làm Phim Hoạt Hình 3D Anime & Kể Chuyện Thuần Bằng Code
+# AnimaCode Studio V2 — AI Tự Viết Kịch Bản, Tự Code Phim 3D Anime & Giọng Đọc Thật (0đ)
 
-Biến **một kịch bản chữ tiếng Việt** thành **phim hoạt hình 3D Anime Cel-Shading 1080p hoàn chỉnh** (có nhân vật 3D có xương 17 khớp, biểu cảm + khẩu hình Viseme tiếng Việt, 7 bối cảnh 3D ánh sáng điện ảnh, giọng đọc phân vai, nhạc nền tự động giảm âm lượng và ảnh bìa 3D) — vận hành **miễn phí 0đ trên GitHub Actions 20 luồng song song + Vercel**.
+Xưởng làm phim hoạt hình thuần code **Mobile-First + Desktop**, kết hợp:
+- **AI Đạo Diễn Tự Động (`/api/ai-director`)**: Gõ 1 câu ý tưởng → AI tự viết kịch bản tiếng Việt giàu cảm xúc đời thường, **tự viết code Three.js tạo nhân vật 3D riêng** (áo choàng, cánh, kiếm, kính, tai mèo, lọn tóc bay...) và **tự viết code vật thể bối cảnh**.
+- **Engine A — Anime 3D Điện Ảnh (Three.js V2)**: Cel-shading 4 bậc + **Shader Fresnel Rim-Light ngược nắng**, bóng đổ mềm `PCFSoftShadowMap`, thân & áo choàng điêu khắc `LatheGeometry`, **vật lý lò xo (Spring Physics)** cho tóc/áo choàng, **nội suy chuyển động mượt giữa các cảnh**, 5 kiểu chuyển động camera (`dolly`, `pan`, `orbit`, `crane`, `handheld`), và hệ thống hạt thời tiết 3D (`Hoa anh đào`, `Tuyết rơi`, `Mưa đêm`, `Đom đóm`, `Đốm lửa`).
+- **Engine B — Kể Chuyện 2D (cùng 1 lõi dữ liệu)**: Chuyển đổi 3D ↔ 2D bằng 1 chạm.
+- **Giọng Đọc Tự Nhiên Khử Mùi Robot**:
+  - Trên Web & Điện thoại: **Gemini 2.5 Flash Expressive TTS** (`/api/tts`) đọc có chỉ dẫn diễn xuất từng câu + đo biên độ sóng âm 30Hz thật để nhép miệng Viseme tiếng Việt khớp 100% (bỏ hẳn giọng `speechSynthesis` robot).
+  - Trên Cloud 0đ (GitHub Actions 20 máy song song): Hỗ trợ **VieNeu-TTS + Voice Cloning** (nhân bản giọng người thật từ file `.wav` 5–10 giây + lọc `faster-whisper`), **Gemini 2.5 Flash TTS** (qua secret `GEMINI_API_KEY`), và **Edge-TTS**.
+- **Giao diện Mobile-First (kiểu CapCut / TikTok Studio)**: Thanh điều hướng đáy 4 tab cho ngón cái (`Phim & AI`, `Kịch bản`, `Code 3D`, `Cloud 0đ`), khung dọc `9:16` gọn trong 1 màn hình điện thoại.
 
-## Kiến trúc công nghệ lõi chung (hỗ trợ cả 3D Anime & 2D Kể chuyện)
+## 1. Đẩy lên Web miễn phí 0đ trên Vercel (không cần thẻ)
+1. Bấm link 1-chạm: [Deploy lên Vercel](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fhaibanhvinhtuy1111%2Fanimacode-studio)
+2. (Khuyến nghị) Tạo khóa Gemini API miễn phí **0đ (không cần thẻ)** tại `https://aistudio.google.com/apikey` rồi thêm vào mục **Environment Variables** của Vercel với tên `GEMINI_API_KEY` (hoặc nhập trực tiếp trong biểu tượng **AI** trên giao diện web).
 
-```text
-Kịch bản chữ tiếng Việt (TÊN / VAI / CẢNH / KỂ / Thoại / KẾT)
-        │
-        ▼
-[src/core/scriptCompiler.ts]  ──▶  Auto-Director (Toàn · Trung · Cận · Góc thấp) + Viseme TV
-        │
-        ├──▶ Engine A: Three.js 3D Anime Cel-Shading (src/engines/anime3d/)
-        └──▶ Engine B: Story 2D Storytelling (src/engines/story2d/)
-        │
-        ├──▶ Chế độ Web Preview (60fps Live · Lưới Storyboard · Studio NLE Đa Rãnh)
-        └──▶ Chế độ Cloud Render 0đ (render/lam_phim.py + .github/workflows/render-anime.yml)
-               ├─ Job 1 (giong): VieNeu-TTS + faster-whisper (hoặc Edge-TTS) -> đo thời lượng & ENV_
-               ├─ Job 2 (hinh):  Tối đa 20 máy chạy song song Playwright Chromium + Mesa -> FFmpeg CRF 20
-               └─ Job 3 (ghep):  FFmpeg concat -> MP4 1080p bt709 + Ảnh bìa 3D -> GitHub Releases
-```
-
-## Đẩy lên Web 1-Click (0đ, KHÔNG cần thẻ tín dụng)
-
-👉 **[Deploy Web Studio lên Vercel (0đ, không cần thẻ)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fhaibanhvinhtuy1111%2Fanimacode-studio)**
-
-1. Bấm link trên → đăng nhập bằng GitHub → bấm **Deploy** (~35 giây là có web chạy live).
-2. Vào kho GitHub của bạn → tab **Actions** → bật **Workflows** → bạn có thể bấm **Run workflow** trên `Dung Phim 3D Anime Cloud (20 Luong)` ngay lập tức, hoặc tạo 1 **Fine-grained PAT** (quyền Actions & Contents) dán vào mục **Dựng Cloud 0đ** trên web để gọi dựng phim trực tiếp từ trình duyệt!
-
-## Chạy dựng phim 1080p trên máy tính cá nhân
-
-```bash
-npm install && npm run build
-pip install -r render/requirements.txt
-playwright install chromium
-
-# Dựng thử nhanh (giọng Edge-TTS miễn phí):
-TTS_ENGINE=edge QUALITY=1080p python3 render/lam_phim.py job.json out_video
-
-# Hoặc dựng với VieNeu-TTS + Whisper lọc giọng rõ chữ:
-pip install vieneu==3.8.7 tokenizers==0.22.2 huggingface-hub==1.33.0 --extra-index-url https://download.pytorch.org/whl/cpu
-TTS_ENGINE=vieneu python3 render/lam_phim.py job.json out_video
-```
+## 2. Dựng phim Full HD 1080p miễn phí 0đ bằng 20 máy GitHub Actions
+- Vào tab **Actions** → chọn **Dung Phim 3D Anime Cloud (20 Luong)** → bấm **Run workflow** (chọn `vieneu`, `gemini`, hoặc `edge`, hỗ trợ xuất đồng thời cả `9:16` và `16:9`).
+- Muốn nhân bản giọng người thật với VieNeu-TTS: đặt file `.wav` 5–10 giây giọng mẫu vào `render/giong_mau.wav` hoặc nhập URL file `.wav` trong tab **Cloud 0đ** trên web.
+- Phim `.mp4` + ảnh bìa `.jpg` tự động lưu sẵn trong mục **Releases** của kho GitHub.

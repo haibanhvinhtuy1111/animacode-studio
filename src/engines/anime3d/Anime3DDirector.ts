@@ -39,7 +39,7 @@ export class Anime3DDirector {
 
   private activeEnvKey = '';
   private activeEnv: BuiltEnvironment3D | null = null;
-  private rigs = new Map<string, AnimeCharacterRig>();
+  private rigs = new Map<string, { sig: string; rig: AnimeCharacterRig }>();
 
   private width: number;
   private height: number;
@@ -58,11 +58,13 @@ export class Anime3DDirector {
     this.renderer.setPixelRatio(1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.09;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 80);
-    this.camera.position.set(0, 1.35, 4.4);
-    this.camera.lookAt(0, 1.15, 0);
+    this.camera.position.set(0, 1.38, 4.4);
+    this.camera.lookAt(0, 1.18, 0);
 
     this.compositeCanvas = document.createElement('canvas');
     this.compositeCanvas.width = width;
@@ -85,62 +87,143 @@ export class Anime3DDirector {
     this.compositeCanvas.height = height;
   }
 
-  private ensureEnvironment(envId: SceneEnvId, tod: TimeOfDay) {
-    const key = `${envId}:${tod}`;
+  private ensureEnvironment(
+    envId: SceneEnvId,
+    tod: TimeOfDay,
+    weather: CinemaProject['weather'] = 'auto',
+    customSceneCode = ''
+  ) {
+    const key = `${envId}:${tod}:${weather || 'auto'}:${customSceneCode}`;
     if (key === this.activeEnvKey && this.activeEnv) return;
     if (this.activeEnv) {
       this.scene.remove(this.activeEnv.group);
       this.activeEnv.skyTexture.dispose();
     }
-    this.activeEnv = buildEnvironment3D(envId, tod);
+    this.activeEnv = buildEnvironment3D(envId, tod, weather || 'auto', customSceneCode);
     this.scene.add(this.activeEnv.group);
     this.scene.background = this.activeEnv.skyTexture;
     this.activeEnvKey = key;
   }
 
   private ensureRig(project: CinemaProject, charId: string): AnimeCharacterRig | null {
-    const hit = this.rigs.get(charId);
-    if (hit) return hit;
     const spec = project.characters.find((c) => c.id === charId);
     if (!spec) return null;
+    const sig = JSON.stringify([
+      spec.hairStyle,
+      spec.outfit,
+      spec.skinColor,
+      spec.hairColor,
+      spec.eyeColor,
+      spec.shirtColor,
+      spec.accentColor,
+      spec.pantsColor,
+      spec.hasBeard,
+      spec.hasConicalHat,
+      spec.scaleHeight,
+      spec.customCode || '',
+    ]);
+    const hit = this.rigs.get(charId);
+    if (hit && hit.sig === sig) return hit.rig;
+    if (hit) {
+      this.scene.remove(hit.rig.root);
+      hit.rig.dispose();
+    }
     const rig = new AnimeCharacterRig(spec);
-    this.rigs.set(charId, rig);
+    this.rigs.set(charId, { sig, rig });
     this.scene.add(rig.root);
     return rig;
   }
 
-  private positionCameraForShot(shot: DirectedShot, project: CinemaProject, localT: number, globalT: number) {
+  private positionCameraForShot(
+    shot: DirectedShot,
+    project: CinemaProject,
+    localT: number,
+    globalT: number
+  ) {
     const isVert = project.aspect === '9:16';
     const focusActor =
       shot.actors.find((a) => a.characterId === shot.focusActorId) || shot.actors[0];
     const fx = focusActor?.x ?? 0;
     const fz = focusActor?.z ?? 0;
+    const dur = Math.max(0.5, shot.endSec - shot.startSec);
+    const p = Math.max(0, Math.min(1, localT / dur));
+    // Smooth ease-in-out S-curve for fluid cinema camera motion
+    const ease = p * p * (3 - 2 * p);
 
-    // Gentle cinematic push-in & breathing micro-motion
-    const push = Math.min(0.24, localT * 0.045);
-    const swayX = Math.sin(globalT * 0.85) * 0.03;
-    const swayY = Math.cos(globalT * 0.7) * 0.015;
+    const motion = shot.cameraMotion || 'dolly';
+    const push = motion === 'dolly' ? ease * 0.34 : ease * 0.16;
+    const panX = motion === 'pan' ? (ease - 0.5) * 0.45 : 0;
+    const orbitAng = motion === 'orbit' ? (ease - 0.5) * 0.24 : 0;
+    const craneY = motion === 'crane' ? (ease - 0.5) * 0.26 : 0;
+    const swayMult = motion === 'handheld' ? 1.8 : 1.0;
+    const swayX = Math.sin(globalT * 0.85) * 0.032 * swayMult;
+    const swayY = Math.cos(globalT * 0.72) * 0.016 * swayMult;
+
+    let camX = swayX + panX;
+    let camY = 1.4 + swayY + craneY;
+    let camZ = (isVert ? 5.15 : 4.1) - push;
+    let lookX = 0;
+    let lookY = 1.24;
+    let lookZ = -0.08;
+    let fov = isVert ? 43 : 34;
 
     if (shot.cameraType === 'closeup' && focusActor) {
-      this.camera.fov = isVert ? 33 : 28;
-      this.camera.position.set(fx * 0.88 + swayX, 1.48 + swayY, fz + (isVert ? 2.55 : 2.15) - push);
-      this.camera.lookAt(fx, 1.38, fz);
+      fov = isVert ? 33 : 28;
+      camX = fx * 0.88 + swayX + panX * 0.4;
+      camY = 1.52 + swayY + craneY * 0.4;
+      camZ = fz + (isVert ? 2.55 : 2.15) - push * 0.8;
+      lookX = fx;
+      lookY = 1.42;
+      lookZ = fz;
     } else if (shot.cameraType === 'low-hero' && focusActor) {
-      this.camera.fov = isVert ? 36 : 30;
-      this.camera.position.set(fx * 0.6 + swayX, 0.92 + swayY, fz + (isVert ? 3.5 : 2.9) - push);
-      this.camera.lookAt(fx, 1.32, fz);
+      fov = isVert ? 36 : 30;
+      camX = fx * 0.6 + swayX + panX * 0.5;
+      camY = 0.94 + swayY + craneY * 0.5;
+      camZ = fz + (isVert ? 3.55 : 2.95) - push;
+      lookX = fx;
+      lookY = 1.36;
+      lookZ = fz;
     } else if (shot.cameraType === 'two-shot') {
-      this.camera.fov = isVert ? 42 : 32;
-      this.camera.position.set(swayX, 1.38 + swayY, (isVert ? 4.95 : 3.75) - push);
-      this.camera.lookAt(0, 1.22, 0);
-    } else {
-      // Wide establishing shot
-      this.camera.fov = isVert ? 43 : 34;
-      this.camera.position.set(swayX, 1.42 + swayY, (isVert ? 5.15 : 4.1) - push);
-      this.camera.lookAt(0, 1.2, -0.12);
+      fov = isVert ? 42 : 32;
+      camX = swayX + panX * 0.6;
+      camY = 1.4 + swayY + craneY * 0.5;
+      camZ = (isVert ? 4.98 : 3.78) - push;
+      lookX = 0;
+      lookY = 1.26;
+      lookZ = 0;
     }
 
-    // Impact shake if any actor is executing drop-crack or shake-shock!
+    if (orbitAng !== 0) {
+      const dx = camX - lookX;
+      const dz = camZ - lookZ;
+      camX = lookX + dx * Math.cos(orbitAng) + dz * Math.sin(orbitAng);
+      camZ = lookZ - dx * Math.sin(orbitAng) + dz * Math.cos(orbitAng);
+    }
+
+    // Optional AI-generated custom camera choreography JS!
+    if (shot.cameraCode && shot.cameraCode.trim()) {
+      try {
+        const cam = { x: camX, y: camY, z: camZ, lookX, lookY, lookZ, fov };
+        const fn = new Function('t', 'p', 'gt', 'cam', `"use strict";\n${shot.cameraCode}\nreturn cam;`);
+        const out = fn(localT, p, globalT, cam);
+        if (out && typeof out === 'object') {
+          camX = Number(out.x) || camX;
+          camY = Number(out.y) || camY;
+          camZ = Number(out.z) || camZ;
+          lookX = Number(out.lookX) || lookX;
+          lookY = Number(out.lookY) || lookY;
+          lookZ = Number(out.lookZ) || lookZ;
+          fov = Math.max(20, Math.min(62, Number(out.fov) || fov));
+        }
+      } catch {
+        // Ignore invalid code while editing
+      }
+    }
+
+    this.camera.fov = fov;
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(lookX, lookY, lookZ);
+
     const shaking = shot.actors.some(
       (a) =>
         (a.motionPreset === 'drop-crack' && localT > 0.36 && localT < 0.75) ||
@@ -154,7 +237,7 @@ export class Anime3DDirector {
   }
 
   /**
-   * Renders 1 exact frame at timestamp `timeSec` onto `this.outputCanvas` (WebGL 3D + 2D Subtitles/Titles).
+   * Renders 1 exact cinematic frame at `timeSec` onto `this.outputCanvas`.
    */
   renderFrame(
     project: CinemaProject,
@@ -162,21 +245,20 @@ export class Anime3DDirector {
     opts: { hideSubtitles?: boolean; coverTitle?: string } = {}
   ): HTMLCanvasElement {
     const t = Math.max(0, Math.min(project.totalDurationSec, timeSec));
-    const shot =
-      project.shots.find((s) => t >= s.startSec && t <= s.endSec) ||
-      project.shots[project.shots.length - 1] ||
-      project.shots[0];
+    let shotIdx = project.shots.findIndex((s) => t >= s.startSec && t <= s.endSec);
+    if (shotIdx < 0) shotIdx = Math.max(0, project.shots.length - 1);
+    const shot = project.shots[shotIdx];
+    const prevShot = shotIdx > 0 ? project.shots[shotIdx - 1] : null;
     const beat =
       project.beats.find((b) => t >= b.startSec && t <= b.startSec + b.durationSec) || null;
 
     if (!shot) return this.compositeCanvas;
 
-    this.ensureEnvironment(shot.envId, shot.timeOfDay);
+    this.ensureEnvironment(shot.envId, shot.timeOfDay, project.weather, project.customSceneCode);
     this.activeEnv?.animatedParts.forEach((fn) => fn(t));
 
-    // Hide all rigs first, then position only actors present in this shot
-    this.rigs.forEach((r) => {
-      r.root.visible = false;
+    this.rigs.forEach(({ rig }) => {
+      rig.root.visible = false;
     });
 
     const localShotT = Math.max(0, t - shot.startSec);
@@ -186,6 +268,8 @@ export class Anime3DDirector {
         ? project.audioEnvelope[Math.min(project.audioEnvelope.length - 1, Math.floor(t * 30))]
         : undefined;
 
+    const sameEnvAsPrev = Boolean(prevShot && prevShot.envId === shot.envId);
+
     for (const actorPose of shot.actors) {
       const rig = this.ensureRig(project, actorPose.characterId);
       if (!rig) continue;
@@ -194,39 +278,56 @@ export class Anime3DDirector {
       const lip = isSpeaker && beat
         ? sampleLipSync(beat.text, beatProg, envVal)
         : { viseme: 'closed' as const, openness: 0 };
-      rig.updatePose(actorPose, lip, t, localShotT);
+      const prevPose = sameEnvAsPrev
+        ? prevShot?.actors.find((a) => a.characterId === actorPose.characterId) || null
+        : null;
+      rig.updatePose(actorPose, lip, t, localShotT, prevPose);
     }
 
     this.positionCameraForShot(shot, project, localShotT, t);
     this.renderer.render(this.scene, this.camera);
 
-    // Composite WebGL 3D frame -> 2D Broadcast Overlay Canvas
     const ctx = this.compositeCtx;
     const w = this.width;
     const h = this.height;
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(this.renderer.domElement, 0, 0, w, h);
 
-    // Subtle film vignette for studio depth
-    const vig = ctx.createRadialGradient(w / 2, h * 0.45, Math.min(w, h) * 0.28, w / 2, h * 0.5, Math.max(w, h) * 0.72);
+    // Warm atmospheric anime lens bloom (top sunlight glow) + soft cinema vignette
+    if (shot.timeOfDay !== 'dem' && shot.envId !== 'ket-phim') {
+      const bloom = ctx.createRadialGradient(w * 0.65, h * 0.14, 10, w * 0.65, h * 0.14, w * 0.72);
+      bloom.addColorStop(
+        0,
+        shot.timeOfDay === 'chieu' ? 'rgba(255, 214, 165, 0.20)' : 'rgba(255, 250, 232, 0.14)'
+      );
+      bloom.addColorStop(1, 'rgba(255, 214, 165, 0)');
+      ctx.fillStyle = bloom;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    const vig = ctx.createRadialGradient(w / 2, h * 0.45, Math.min(w, h) * 0.3, w / 2, h * 0.5, Math.max(w, h) * 0.74);
     vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(18, 12, 24, 0.34)');
+    vig.addColorStop(1, 'rgba(18, 12, 24, 0.32)');
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, w, h);
 
-    // Optional Cover Title (phim_anime.jpg bold double-outlined white & gold cover style!)
+    // Smooth cinema dissolve fade-in on scene/environment changes
+    if (prevShot && prevShot.envId !== shot.envId && localShotT < 0.32 && !opts.coverTitle) {
+      const fadeAlpha = 1 - localShotT / 0.32;
+      ctx.fillStyle = `rgba(12, 10, 18, ${(fadeAlpha * 0.78).toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+
     if (opts.coverTitle) {
       this.drawCoverTypography(ctx, opts.coverTitle, w, h);
       return this.compositeCanvas;
     }
 
-    // Ending Card Typography (KẾT:)
     if (shot.envId === 'ket-phim' && shot.headlineTop) {
       this.drawEndingCard(ctx, shot.headlineTop, shot.headlineBottom || '', w, h);
       return this.compositeCanvas;
     }
 
-    // Crisp Karaoke Vietnamese Subtitles (word-by-word highlight!)
     if (!opts.hideSubtitles && project.showSubtitles && beat?.text) {
       this.drawKaraokeSubtitle(ctx, beat.speakerName, beat.isNarrator, beat.text, beatProg, w, h);
     }
@@ -398,7 +499,7 @@ export class Anime3DDirector {
   }
 
   dispose() {
-    this.rigs.forEach((r) => r.dispose());
+    this.rigs.forEach(({ rig }) => rig.dispose());
     this.rigs.clear();
     if (this.activeEnv) this.activeEnv.skyTexture.dispose();
     this.renderer.dispose();

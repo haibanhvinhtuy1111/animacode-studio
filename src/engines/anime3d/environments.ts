@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { SceneEnvId, TimeOfDay } from '../../core/types';
-import { createAnimeMesh, createToonMaterial } from './toonMaterials';
+import type { SceneEnvId, TimeOfDay, WeatherEffectId } from '../../core/types';
+import { createAnimeMesh, createCurvedStrand, createToonMaterial } from './toonMaterials';
 
 export interface BuiltEnvironment3D {
   group: THREE.Group;
@@ -9,6 +9,7 @@ export interface BuiltEnvironment3D {
   keyLight: THREE.DirectionalLight;
   rimLight: THREE.DirectionalLight;
   animatedParts: Array<(t: number) => void>;
+  customSceneError?: string | null;
 }
 
 /**
@@ -63,11 +64,13 @@ function createAnimeSkyTexture(envId: SceneEnvId, tod: TimeOfDay): THREE.CanvasT
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 1024, 1024);
 
-    // Subtle stars at top zenith
-    ctx.fillStyle = 'rgba(255,255,255,0.65)';
-    for (let s = 0; s < 32; s++) {
+    // Subtle naturally scattered stars at top zenith
+    ctx.fillStyle = 'rgba(255,255,255,0.58)';
+    for (let s = 1; s <= 28; s++) {
+      const rx = Math.abs(Math.sin(s * 127.1 + 311.7) * 43758.5453) % 1;
+      const ry = Math.abs(Math.sin(s * 269.5 + 183.3) * 43758.5453) % 1;
       ctx.beginPath();
-      ctx.arc((s * 173) % 1024, (s * 43) % 260, 1.5 + (s % 2), 0, Math.PI * 2);
+      ctx.arc(rx * 1024, ry * 240, 1.1 + (s % 2) * 0.8, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -154,7 +157,12 @@ function createAnimeSkyTexture(envId: SceneEnvId, tod: TimeOfDay): THREE.CanvasT
 /**
  * Builds rich, atmospheric 3D anime environments tailored to each Vietnamese scene setting!
  */
-export function buildEnvironment3D(envId: SceneEnvId, tod: TimeOfDay): BuiltEnvironment3D {
+export function buildEnvironment3D(
+  envId: SceneEnvId,
+  tod: TimeOfDay,
+  weather: WeatherEffectId = 'auto',
+  customSceneCode = ''
+): BuiltEnvironment3D {
   const group = new THREE.Group();
   const animatedParts: Array<(t: number) => void> = [];
   const skyTexture = createAnimeSkyTexture(envId, tod);
@@ -495,5 +503,175 @@ export function buildEnvironment3D(envId: SceneEnvId, tod: TimeOfDay): BuiltEnvi
     group.add(floor);
   }
 
-  return { group, skyTexture, ambientLight, keyLight, rimLight, animatedParts };
+  // Enable soft ground shadow reception on all meshes & shadow casting on key light
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(1024, 1024);
+  keyLight.shadow.camera.near = 0.5;
+  keyLight.shadow.camera.far = 20;
+  keyLight.shadow.camera.left = -4.5;
+  keyLight.shadow.camera.right = 4.5;
+  keyLight.shadow.camera.top = 4.5;
+  keyLight.shadow.camera.bottom = -2.5;
+  keyLight.shadow.bias = -0.0006;
+
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.PlaneGeometry) {
+      obj.receiveShadow = true;
+    }
+  });
+
+  // Volumetric anime sunbeam shafts for sunset / morning depth
+  if (!isNight && envId !== 'tau-dien') {
+    for (let b = 0; b < 3; b++) {
+      const beam = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.85, 6.2),
+        new THREE.MeshBasicMaterial({
+          color: isSunset ? '#ffe2b8' : '#ffffff',
+          transparent: true,
+          opacity: isSunset ? 0.085 : 0.065,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+        })
+      );
+      beam.position.set(-1.6 + b * 1.5, 2.5, -2.1 - b * 0.4);
+      beam.rotation.z = -0.28;
+      group.add(beam);
+      animatedParts.push((t) => {
+        (beam.material as THREE.MeshBasicMaterial).opacity =
+          (isSunset ? 0.07 : 0.055) + Math.sin(t * 0.9 + b * 1.4) * 0.025;
+      });
+    }
+  }
+
+  // Atmospheric 3D Weather Particle System (sakura / snow / rain / fireflies / embers)
+  const resolvedWeather: WeatherEffectId =
+    weather === 'auto'
+      ? envId === 'ben-song'
+        ? 'fireflies'
+        : envId === 'cho-que'
+          ? 'embers'
+          : envId === 'nha-tranh'
+            ? 'sakura'
+            : 'none'
+      : weather;
+
+  if (resolvedWeather !== 'none') {
+    const count = resolvedWeather === 'rain' ? 56 : resolvedWeather === 'snow' ? 46 : 28;
+    const particles: Array<{ mesh: THREE.Mesh; x0: number; y0: number; z0: number; sp: number; ph: number }> = [];
+    for (let i = 0; i < count; i++) {
+      let geo: THREE.BufferGeometry;
+      let mat: THREE.MeshBasicMaterial;
+      if (resolvedWeather === 'rain') {
+        geo = new THREE.BoxGeometry(0.012, 0.24, 0.012);
+        mat = new THREE.MeshBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.58 });
+      } else if (resolvedWeather === 'snow') {
+        geo = new THREE.SphereGeometry(0.032 + (i % 3) * 0.01, 6, 6);
+        mat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.92 });
+      } else if (resolvedWeather === 'sakura') {
+        geo = new THREE.CircleGeometry(0.052, 5);
+        mat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? '#fbcfe8' : '#f9a8d4',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.88,
+        });
+      } else if (resolvedWeather === 'embers') {
+        geo = new THREE.OctahedronGeometry(0.032, 0);
+        mat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? '#fb923c' : '#fde047', transparent: true, opacity: 0.9 });
+      } else {
+        // fireflies
+        geo = new THREE.SphereGeometry(0.035, 8, 8);
+        mat = new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0.85 });
+      }
+      const mesh = new THREE.Mesh(geo, mat);
+      const x0 = -3.0 + ((i * 1.73) % 6.0);
+      const y0 = 0.25 + ((i * 0.97) % 3.6);
+      const z0 = -1.6 + ((i * 0.83) % 3.4);
+      mesh.position.set(x0, y0, z0);
+      if (resolvedWeather === 'rain') mesh.rotation.z = 0.14;
+      group.add(mesh);
+      particles.push({ mesh, x0, y0, z0, sp: 0.65 + (i % 5) * 0.22, ph: i * 1.17 });
+    }
+
+    animatedParts.push((t) => {
+      for (const p of particles) {
+        if (resolvedWeather === 'rain') {
+          const drop = (t * 4.4 * p.sp + p.ph) % 4.0;
+          p.mesh.position.set(p.x0 - drop * 0.14, 4.0 - drop, p.z0);
+        } else if (resolvedWeather === 'snow') {
+          const drop = (t * 0.58 * p.sp + p.ph) % 3.9;
+          p.mesh.position.set(p.x0 + Math.sin(t * 1.4 + p.ph) * 0.32, 3.9 - drop, p.z0);
+        } else if (resolvedWeather === 'sakura') {
+          const drop = (t * 0.48 * p.sp + p.ph) % 3.8;
+          p.mesh.position.set(p.x0 + Math.sin(t * 1.8 + p.ph) * 0.45, 3.8 - drop, p.z0);
+          p.mesh.rotation.set(t * 1.4 + p.ph, t * 1.9, t * 2.1);
+        } else if (resolvedWeather === 'embers') {
+          const rise = (t * 0.72 * p.sp + p.ph) % 3.6;
+          p.mesh.position.set(p.x0 + Math.sin(t * 2.2 + p.ph) * 0.22, 0.15 + rise, p.z0);
+        } else {
+          // fireflies warm organic float & pulse
+          p.mesh.position.set(
+            p.x0 + Math.sin(t * 0.9 * p.sp + p.ph) * 0.42,
+            p.y0 + Math.cos(t * 1.15 * p.sp + p.ph) * 0.28,
+            p.z0 + Math.sin(t * 0.7 + p.ph) * 0.25
+          );
+          (p.mesh.material as THREE.MeshBasicMaterial).opacity =
+            0.32 + Math.abs(Math.sin(t * 2.4 + p.ph)) * 0.68;
+        }
+      }
+    });
+  }
+
+  // Optional AI-generated Custom 3D Scene Props Code Sandbox!
+  let customSceneError: string | null = null;
+  if (customSceneCode && customSceneCode.trim()) {
+    const sceneApi = {
+      addMesh: (
+        geometry: THREE.BufferGeometry,
+        color: string,
+        opts: {
+          pos?: [number, number, number];
+          rot?: [number, number, number];
+          scale?: [number, number, number];
+          emissive?: string;
+          emissiveIntensity?: number;
+          outline?: number;
+        } = {}
+      ) => {
+        const m = createAnimeMesh(geometry, color, {
+          outlineScale: opts.outline ?? 1.045,
+          emissive: opts.emissive,
+          emissiveIntensity: opts.emissiveIntensity,
+        });
+        if (opts.pos) m.position.set(...opts.pos);
+        if (opts.rot) m.rotation.set(...opts.rot);
+        if (opts.scale) m.scale.set(...opts.scale);
+        group.add(m);
+        return m;
+      },
+      addStrand: (points: Array<[number, number, number]>, radius = 0.06, color = '#4c7a48') => {
+        const m = createAnimeMesh(createCurvedStrand(points, radius), color, { outlineScale: 1.05 });
+        group.add(m);
+        return m;
+      },
+      addLight: (color: string, intensity = 1.6, pos: [number, number, number] = [0, 2, 0], dist = 6) => {
+        const l = new THREE.PointLight(color, intensity, dist);
+        l.position.set(...pos);
+        group.add(l);
+        return l;
+      },
+      onAnimate: (fn: (t: number) => void) => {
+        if (typeof fn === 'function') animatedParts.push(fn);
+      },
+    };
+    try {
+      const fn = new Function('THREE', 'api', `"use strict";\n${customSceneCode}`);
+      fn(THREE, sceneApi);
+    } catch (err) {
+      customSceneError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return { group, skyTexture, ambientLight, keyLight, rimLight, animatedParts, customSceneError };
 }

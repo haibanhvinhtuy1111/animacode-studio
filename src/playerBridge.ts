@@ -7,6 +7,10 @@ export interface HeadlessAnimaApi {
     script: string;
     engine?: RenderEngineId;
     aspect?: '9:16' | '16:9';
+    weather?: CinemaProject['weather'];
+    customCharacters?: CinemaProject['characters'];
+    customSceneCode?: string;
+    voiceDirections?: string[];
     beatDurations?: number[];
     audioEnvelope?: number[];
     width: number;
@@ -45,9 +49,25 @@ export function mountHeadlessRenderBridge(): boolean {
   let activeProject: CinemaProject | null = null;
 
   window.__ANIMA_PLAYER = {
-    load({ script, engine = 'anime3d', aspect, beatDurations, audioEnvelope, width, height }) {
+    load({
+      script,
+      engine = 'anime3d',
+      aspect,
+      weather,
+      customCharacters,
+      customSceneCode,
+      voiceDirections,
+      beatDurations,
+      audioEnvelope,
+      width,
+      height,
+    }) {
       const { project } = compileCinemaScript(script, {
         engine,
+        weather,
+        customCharacters,
+        customSceneCode,
+        voiceDirections,
         beatDurations,
         audioEnvelope,
       });
@@ -59,7 +79,6 @@ export function mountHeadlessRenderBridge(): boolean {
         renderer.resize(width, height);
       }
 
-      // Mount canvas into DOM for debugging / visibility
       const root = document.getElementById('root');
       if (root) {
         root.innerHTML = '';

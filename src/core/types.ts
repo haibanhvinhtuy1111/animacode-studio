@@ -12,6 +12,25 @@ export type SceneEnvId =
 
 export type TimeOfDay = 'sang' | 'chieu' | 'dem';
 
+export type WeatherEffectId =
+  | 'auto'
+  | 'none'
+  | 'sakura'
+  | 'snow'
+  | 'rain'
+  | 'fireflies'
+  | 'embers';
+
+export type GeminiVoiceName =
+  | 'Charon'
+  | 'Kore'
+  | 'Aoede'
+  | 'Puck'
+  | 'Fenrir'
+  | 'Leda'
+  | 'Zephyr'
+  | 'Orus';
+
 export type CameraShotType =
   | 'wide'
   | 'two-shot'
@@ -19,13 +38,15 @@ export type CameraShotType =
   | 'low-hero'
   | 'over-shoulder';
 
+export type CameraMotionType = 'dolly' | 'pan' | 'orbit' | 'crane' | 'handheld';
+
 export type HairStyle3D =
   | 'spiky'      // Tóc dựng thanh niên (Nam, du học sinh)
   | 'bun-folk'   // Búi tóc cổ tích (Khoai, Vân Tiên)
   | 'elder-bun'  // Khăn vấn / búi tóc bà lão (Mẹ, Bà Ngư)
   | 'sage-hat'   // Tóc trắng + búi / khăn tiên ông (Ông Bụt)
   | 'side-part'  // Tóc rẽ ngôi hiện đại (Bạn trai, văn phòng)
-  | 'long-bob'   // Tóc dài mượt (Nữ chính)
+  | 'long-bob'   // Tóc dài mượt bay gió (Nữ chính)
   | 'folk-cap';  // Mũ phú ông / kẻ gian
 
 export type OutfitStyle3D =
@@ -84,15 +105,20 @@ export interface CharacterSpec {
   outfit: OutfitStyle3D;
   skinColor: string;
   hairColor: string;
+  eyeColor?: string;
   shirtColor: string;
   accentColor: string;
   pantsColor: string;
   shoeColor: string;
   hasBeard?: boolean;
   hasConicalHat?: boolean;
+  voiceGemini?: GeminiVoiceName;
   voiceVieneu: string; // e.g. 'Thiện Minh', 'Ngọc Huyền', 'Quốc Tuấn', 'Đoan Trang'
   voiceEdge: 'vi-VN-NamMinhNeural' | 'vi-VN-HoaiMyNeural';
   scaleHeight?: number;
+  // AI-generated pure Three.js code adding bespoke sculpted accessories, hair strands, capes, wings, props!
+  customCode?: string;
+  isAiGenerated?: boolean;
 }
 
 export interface ActorPoseAtBeat {
@@ -116,6 +142,8 @@ export interface DirectedShot {
   startSec: number;
   endSec: number;
   cameraType: CameraShotType;
+  cameraMotion?: CameraMotionType;
+  cameraCode?: string;
   focusActorId?: string;
   headlineTop?: string;
   headlineBottom?: string;
@@ -132,6 +160,8 @@ export interface DialogueBeat {
   speakerName: string;
   isNarrator: boolean;
   text: string;
+  voiceGemini?: GeminiVoiceName;
+  voiceDirection?: string; // Vietnamese acting direction for expressive Gemini TTS
   voiceVieneu: string;
   voiceEdge: 'vi-VN-NamMinhNeural' | 'vi-VN-HoaiMyNeural';
   sfx?: 'none' | 'splash' | 'magic' | 'impact' | 'whoosh' | 'footsteps' | 'shock';
@@ -150,13 +180,16 @@ export interface CinemaProject {
   aspect: AspectRatio;
   fps: 24 | 30 | 60;
   mood: StoryMoodId;
+  weather?: WeatherEffectId;
   showSubtitles: boolean;
   scriptText: string;
+  aiIdea?: string;
+  customSceneCode?: string;
   characters: CharacterSpec[];
   shots: DirectedShot[];
   beats: DialogueBeat[];
   totalDurationSec: number;
-  // Optional audio envelope array (sampled at 30Hz) populated by Python Voice-First pipeline
+  // Real 30Hz audio amplitude envelope (populated from Gemini TTS WAV or Python Voice-First pipeline!)
   audioEnvelope?: number[];
   updatedAt: number;
 }
@@ -164,7 +197,8 @@ export interface CinemaProject {
 export interface CloudDeployConfig {
   githubRepo: string; // e.g. "haibanhvinhtuy1111/animacode-studio"
   githubToken: string; // Fine-grained PAT (Actions + Contents) stored locally in browser only
-  ttsEngine: 'vieneu' | 'edge';
+  ttsEngine: 'gemini' | 'vieneu' | 'edge';
+  voiceCloneUrl?: string; // Optional 5-10s human reference WAV URL for VieNeu voice cloning
   quality: '720p' | '1080p';
   dualAspect: boolean;
 }

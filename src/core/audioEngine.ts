@@ -1,4 +1,5 @@
 import type { CinemaProject, DialogueBeat, StoryMoodId } from './types';
+import type { GeneratedBeatVoice } from './aiStudio';
 import { UnifiedCinemaRenderer } from '../engines/UnifiedRenderer';
 
 export function renderStoryBgm(
@@ -22,22 +23,30 @@ export function renderStoryBgm(
         : mood === 'vui-tuoi'
           ? [0, 2, 4, 5, 4, 2, 3, 5, 6, 5, 4, 2, 3, 2, 1, 0]
           : [0, 4, 3, 2, 0, 2, 4, 3, 1, 3, 5, 4, 2, 3, 1, 0];
-  const stepSec = mood === 'vui-tuoi' ? 0.34 : mood === 'kich-tinh' ? 0.4 : 0.56;
+  const stepSec = mood === 'vui-tuoi' ? 0.34 : mood === 'kich-tinh' ? 0.4 : 0.58;
 
+  // Soft filtered brown-noise room/breeze ambience underneath for organic warmth
+  let brown = 0;
   for (let i = 0; i < len; i++) {
     const t = i / sr;
     const step = Math.floor(t / stepSec);
     const local = t % stepSec;
     const freq = scale[pat[step % pat.length]];
-    const env = Math.min(1, local / 0.018) * Math.exp(-local * 3.4);
+    const env = Math.min(1, local / 0.024) * Math.exp(-local * 3.1);
     const pluck =
-      (Math.sin(2 * Math.PI * freq * t) * 0.65 + Math.sin(4 * Math.PI * freq * t) * 0.2) *
+      (Math.sin(2 * Math.PI * freq * t) * 0.62 + Math.sin(4 * Math.PI * freq * t) * 0.16) *
       env *
-      0.22;
+      0.19;
     const bassFreq = Math.floor(step / 4) % 2 === 0 ? 130.81 : 146.83;
-    const pad = Math.sin(2 * Math.PI * bassFreq * t) * 0.12;
-    const fade = Math.min(1, t / 0.4) * Math.min(1, Math.max(0, (durationSec - t) / 0.6));
-    const v = Math.max(-0.9, Math.min(0.9, (pluck + pad) * fade * 0.72));
+    const pad = Math.sin(2 * Math.PI * bassFreq * t) * 0.1;
+
+    const rnd = Math.sin(i * 12.9898) * 43758.5453;
+    const white = (rnd - Math.floor(rnd)) * 2 - 1;
+    brown = (brown + 0.02 * white) / 1.02;
+    const breeze = brown * (0.045 + Math.sin(t * 0.35) * 0.015);
+
+    const fade = Math.min(1, t / 0.45) * Math.min(1, Math.max(0, (durationSec - t) / 0.65));
+    const v = Math.max(-0.9, Math.min(0.9, (pluck + pad + breeze) * fade * 0.72));
     L[i] = v;
     R[i] = v * 0.96;
   }
@@ -92,12 +101,13 @@ export function renderBeatSfx(
 }
 
 /**
- * Browser-side quick video export (for instant zero-wait local testing right in the browser).
- * For highest-quality 1080p CRF 20 H.264 with VieNeu-TTS + Whisper verification, use GitHub Actions Cloud Render!
+ * Browser-side quick video export with real Expressive Gemini TTS voices + auto-ducked BGM + SFX!
+ * Works directly on phones and desktops without waiting for Cloud render.
  */
 export async function exportQuickBrowserVideo(
   project: CinemaProject,
   onProgress: (pct: number, stage: string) => void,
+  voicesByBeatId?: Record<string, GeneratedBeatVoice>,
   signal?: AbortSignal
 ): Promise<{ blob: Blob; ext: 'mp4' | 'webm' }> {
   const width = project.aspect === '9:16' ? 540 : 960;
@@ -109,13 +119,14 @@ export async function exportQuickBrowserVideo(
   if (audioCtx.state === 'suspended') await audioCtx.resume();
   const dest = audioCtx.createMediaStreamDestination();
   const nodes: AudioBufferSourceNode[] = [];
-  const baseT = audioCtx.currentTime + 0.05;
+  const baseT = audioCtx.currentTime + 0.06;
+  const hasRealVoices = Boolean(voicesByBeatId && Object.keys(voicesByBeatId).length > 0);
 
   const bgm = renderStoryBgm(audioCtx, project.mood, project.totalDurationSec + 0.4);
   if (bgm) {
     const src = audioCtx.createBufferSource();
     const g = audioCtx.createGain();
-    g.gain.value = 0.24;
+    g.gain.value = hasRealVoices ? 0.14 : 0.25;
     src.buffer = bgm;
     src.connect(g).connect(dest);
     src.start(baseT);
@@ -123,12 +134,26 @@ export async function exportQuickBrowserVideo(
   }
 
   for (const b of project.beats) {
+    // Schedule real Gemini expressive WAV voice if generated!
+    const v = voicesByBeatId?.[b.id];
+    if (v?.audioBuffer) {
+      const vSrc = audioCtx.createBufferSource();
+      const vGain = audioCtx.createGain();
+      vGain.gain.value = 1.0;
+      vSrc.buffer = v.audioBuffer;
+      vSrc.connect(vGain).connect(dest);
+      vSrc.start(baseT + b.startSec);
+      nodes.push(vSrc);
+    }
+
     if (b.sfx && b.sfx !== 'none') {
       const sb = renderBeatSfx(audioCtx, b.sfx);
       if (sb) {
         const src = audioCtx.createBufferSource();
+        const sg = audioCtx.createGain();
+        sg.gain.value = 0.6;
         src.buffer = sb;
-        src.connect(dest);
+        src.connect(sg).connect(dest);
         src.start(baseT + b.startSec);
         nodes.push(src);
       }
@@ -150,7 +175,7 @@ export async function exportQuickBrowserVideo(
 
   const recorder = new MediaRecorder(stream, {
     mimeType: picked.mime,
-    videoBitsPerSecond: 4_500_000,
+    videoBitsPerSecond: 4_800_000,
   });
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
@@ -173,7 +198,7 @@ export async function exportQuickBrowserVideo(
       renderer.renderFrame(project, t);
       onProgress(
         Math.min(97, Math.round((t / project.totalDurationSec) * 95)),
-        `Đang render khung ${Math.floor(t * project.fps)} (${t.toFixed(1)}s / ${project.totalDurationSec.toFixed(1)}s)...`
+        `Đang xuất phim mượt (${t.toFixed(1)}s / ${project.totalDurationSec.toFixed(1)}s)...`
       );
       if (t >= project.totalDurationSec) {
         resolve();
@@ -196,6 +221,6 @@ export async function exportQuickBrowserVideo(
     audioCtx.close().catch(() => undefined);
   });
 
-  onProgress(100, 'Hoàn tất xuất video!');
+  onProgress(100, 'Đã xuất xong video có giọng diễn xuất thật!');
   return { blob: await done, ext: picked.ext };
 }

@@ -1,12 +1,14 @@
 import type {
   ActorPoseAtBeat,
   AspectRatio,
+  CameraMotionType,
   CameraShotType,
   CharacterSpec,
   CinemaProject,
   DialogueBeat,
   DirectedShot,
   EmotionId,
+  GeminiVoiceName,
   GestureId,
   Prop3DId,
   RenderEngineId,
@@ -14,6 +16,7 @@ import type {
   ScriptLintWarning,
   StoryMoodId,
   TimeOfDay,
+  WeatherEffectId,
 } from './types';
 
 export const BUILTIN_CHARACTERS: CharacterSpec[] = [
@@ -30,6 +33,7 @@ export const BUILTIN_CHARACTERS: CharacterSpec[] = [
     accentColor: '#e9dec7',
     pantsColor: '#5a4332',
     shoeColor: '#3c2b21',
+    voiceGemini: 'Puck',
     voiceVieneu: 'Quốc Tuấn',
     voiceEdge: 'vi-VN-NamMinhNeural',
     scaleHeight: 0.98,
@@ -48,6 +52,7 @@ export const BUILTIN_CHARACTERS: CharacterSpec[] = [
     pantsColor: '#d8ceb9',
     shoeColor: '#6d5139',
     hasBeard: true,
+    voiceGemini: 'Fenrir',
     voiceVieneu: 'Thiện Minh',
     voiceEdge: 'vi-VN-NamMinhNeural',
     scaleHeight: 1.04,
@@ -65,6 +70,7 @@ export const BUILTIN_CHARACTERS: CharacterSpec[] = [
     accentColor: '#2b6cb0',
     pantsColor: '#364968',
     shoeColor: '#c53030',
+    voiceGemini: 'Puck',
     voiceVieneu: 'Hải Đăng',
     voiceEdge: 'vi-VN-NamMinhNeural',
     scaleHeight: 1.0,
@@ -82,6 +88,7 @@ export const BUILTIN_CHARACTERS: CharacterSpec[] = [
     accentColor: '#2b7a48',
     pantsColor: '#4a5568',
     shoeColor: '#423730',
+    voiceGemini: 'Orus',
     voiceVieneu: 'Minh Đức',
     voiceEdge: 'vi-VN-NamMinhNeural',
     scaleHeight: 1.0,
@@ -99,6 +106,7 @@ export const BUILTIN_CHARACTERS: CharacterSpec[] = [
     accentColor: '#6d513e',
     pantsColor: '#463f3c',
     shoeColor: '#382c26',
+    voiceGemini: 'Aoede',
     voiceVieneu: 'Đoan Trang',
     voiceEdge: 'vi-VN-HoaiMyNeural',
     scaleHeight: 0.94,
@@ -116,6 +124,7 @@ export const BUILTIN_CHARACTERS: CharacterSpec[] = [
     accentColor: '#6b3fa0',
     pantsColor: '#3d3345',
     shoeColor: '#2c2224',
+    voiceGemini: 'Orus',
     voiceVieneu: 'Phạm Tuyên',
     voiceEdge: 'vi-VN-NamMinhNeural',
     scaleHeight: 1.03,
@@ -133,6 +142,7 @@ export const BUILTIN_CHARACTERS: CharacterSpec[] = [
     accentColor: '#fff5f5',
     pantsColor: '#374151',
     shoeColor: '#27272a',
+    voiceGemini: 'Kore',
     voiceVieneu: 'Ngọc Huyền',
     voiceEdge: 'vi-VN-HoaiMyNeural',
     scaleHeight: 0.95,
@@ -365,15 +375,44 @@ function findOrMakeCharacter(
   };
 }
 
+function defaultVoiceDirection(isNarrator: boolean, emotion?: EmotionId): string {
+  if (isNarrator) {
+    return 'Đọc giọng kể chuyện tiếng Việt trầm ấm, tự nhiên như người kể thật, ngắt nhịp có hồn, không cứng nhắc.';
+  }
+  switch (emotion) {
+    case 'cry':
+      return 'Đọc giọng tiếng Việt nghẹn ngào, hơi run nhẹ như sắp khóc, chậm rãi đầy cảm xúc.';
+    case 'sad':
+    case 'worried':
+      return 'Đọc giọng trầm buồn, dịu nhẹ, ngân nhẹ cuối câu thật tự nhiên.';
+    case 'happy':
+      return 'Đọc giọng vui tươi, ấm áp, có nét cười tự nhiên trong lời nói.';
+    case 'shock':
+    case 'surprised':
+      return 'Đọc giọng bất ngờ, nhấn mạnh cảm xúc tự nhiên như đời thực.';
+    case 'angry':
+      return 'Đọc giọng dứt khoát, hơi gắt đầy uy lực, giàu cảm xúc.';
+    case 'serene':
+      return 'Đọc giọng hiền từ, điềm đạm, ấm áp như ông tiên kể chuyện.';
+    default:
+      return 'Đọc thoại tiếng Việt tự nhiên đời thường, truyền cảm, có nhấn nhá như diễn viên lồng tiếng.';
+  }
+}
+
 /**
  * Compiles plain Vietnamese script -> Directed 3D Shots + Voice-First Dialogue Beats!
- * Supports optional external `beatDurations` measured from real VieNeu-TTS / Edge-TTS audio
- * so Preview and Cloud Render share 100% identical timeline math ("xem sao ra vậy").
+ * Supports AI-generated customCharacters (with Three.js customCode), customSceneCode,
+ * weather effects, expressive Vietnamese voiceDirections, and real audio durations.
  */
 export function compileCinemaScript(
   scriptText: string,
   options: {
     engine?: RenderEngineId;
+    weather?: WeatherEffectId;
+    customCharacters?: CharacterSpec[];
+    customSceneCode?: string;
+    voiceDirections?: string[];
+    aiIdea?: string;
     beatDurations?: number[];
     audioUrls?: Array<string | undefined>;
     audioEnvelope?: number[];
@@ -385,12 +424,32 @@ export function compileCinemaScript(
   let title = 'Phim Hoạt Hình 3D Thuần Code';
   let aspect: AspectRatio = '9:16';
   let mood: StoryMoodId = 'co-tich';
-  const characters: CharacterSpec[] = [...BUILTIN_CHARACTERS];
+  const characters: CharacterSpec[] = [];
   const roleMap = new Map<string, CharacterSpec>();
+
+  // Priority 1: AI-generated custom characters (with bespoke Three.js customCode!)
+  (options.customCharacters || []).forEach((c) => {
+    const fixed: CharacterSpec = {
+      ...c,
+      voiceGemini: (c.voiceGemini as GeminiVoiceName) || 'Kore',
+      aliases: Array.from(new Set([...(c.aliases || []), norm(c.id), norm(c.name)])),
+    };
+    characters.push(fixed);
+    roleMap.set(norm(fixed.id), fixed);
+    roleMap.set(norm(fixed.name), fixed);
+    fixed.aliases.forEach((a) => roleMap.set(norm(a), fixed));
+  });
+
+  // Priority 2: Built-in characters (don't overwrite AI custom characters with same alias)
   BUILTIN_CHARACTERS.forEach((c) => {
-    roleMap.set(norm(c.id), c);
-    roleMap.set(norm(c.name), c);
-    c.aliases.forEach((a) => roleMap.set(norm(a), c));
+    if (!characters.some((x) => norm(x.id) === norm(c.id))) {
+      characters.push(c);
+    }
+    if (!roleMap.has(norm(c.id))) roleMap.set(norm(c.id), c);
+    if (!roleMap.has(norm(c.name))) roleMap.set(norm(c.name), c);
+    c.aliases.forEach((a) => {
+      if (!roleMap.has(norm(a))) roleMap.set(norm(a), c);
+    });
   });
 
   const shots: DirectedShot[] = [];
@@ -428,12 +487,15 @@ export function compileCinemaScript(
     });
   };
 
+  const cameraMotions: CameraMotionType[] = ['dolly', 'pan', 'orbit', 'crane', 'dolly'];
+
   const pushBeatAndShot = (params: {
     speakerId?: string;
     speakerName: string;
     isNarrator: boolean;
     text: string;
     cameraType: CameraShotType;
+    speakerEmotion?: EmotionId;
     headlineTop?: string;
     headlineBottom?: string;
     envOverride?: SceneEnvId;
@@ -450,6 +512,7 @@ export function compileCinemaScript(
 
     const start = Number(cursor.toFixed(2));
     const end = Number((start + dur).toFixed(2));
+    const customDir = options.voiceDirections?.[beatIdx];
 
     beats.push({
       id: `b${String(beatIdx + 1).padStart(2, '0')}`,
@@ -461,6 +524,8 @@ export function compileCinemaScript(
       speakerName: params.speakerName,
       isNarrator: params.isNarrator,
       text: params.text,
+      voiceGemini: params.isNarrator ? 'Charon' : ch?.voiceGemini || 'Puck',
+      voiceDirection: customDir || defaultVoiceDirection(params.isNarrator, params.speakerEmotion),
       voiceVieneu: ch?.voiceVieneu || 'Thiện Minh',
       voiceEdge: ch?.voiceEdge || 'vi-VN-NamMinhNeural',
       sfx: pendingSfx,
@@ -468,7 +533,6 @@ export function compileCinemaScript(
     });
     pendingSfx = 'none';
 
-    // Clone actor poses cleanly for this shot slice
     shots.push({
       id: `shot-${beatIdx + 1}`,
       sceneIndex,
@@ -477,13 +541,13 @@ export function compileCinemaScript(
       startSec: start,
       endSec: end,
       cameraType: params.cameraType,
+      cameraMotion: cameraMotions[beatIdx % cameraMotions.length],
       focusActorId: ch?.id || currentActors[0]?.characterId,
       headlineTop: params.headlineTop,
       headlineBottom: params.headlineBottom,
       actors: currentActors.map((a) => ({ ...a })),
     });
 
-    // Clear one-shot drop-crack motion after first beat so character stays grounded cleanly
     currentActors.forEach((a) => {
       if (a.motionPreset === 'drop-crack') a.motionPreset = 'none';
     });
@@ -696,6 +760,7 @@ export function compileCinemaScript(
         isNarrator: false,
         text,
         cameraType: cam,
+        speakerEmotion: pose?.emotion,
       });
       return;
     }
@@ -716,8 +781,11 @@ export function compileCinemaScript(
       aspect,
       fps: 30,
       mood,
+      weather: options.weather || 'auto',
       showSubtitles: true,
       scriptText,
+      aiIdea: options.aiIdea,
+      customSceneCode: options.customSceneCode,
       characters,
       shots,
       beats,

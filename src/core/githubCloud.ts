@@ -48,6 +48,11 @@ export async function dispatchCloudRender(
     };
   }
 
+  const customCharacters = project.characters.filter(
+    (c) => c.isAiGenerated || Boolean(c.customCode && c.customCode.trim())
+  );
+  const voiceDirections = project.beats.map((b) => b.voiceDirection || '');
+
   const jobId = `am-${Date.now().toString(36)}`;
   const payload = {
     ref: 'main',
@@ -63,7 +68,12 @@ export async function dispatchCloudRender(
         engine: project.engine,
         aspect: project.aspect,
         mood: project.mood,
+        weather: project.weather || 'auto',
+        voiceCloneUrl: cfg.voiceCloneUrl?.trim() || '',
         script: project.scriptText,
+        customCharacters,
+        customSceneCode: project.customSceneCode || '',
+        voiceDirections,
       }),
     },
   };

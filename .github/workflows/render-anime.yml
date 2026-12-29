@@ -17,9 +17,9 @@ on:
         required: false
         default: "9:16"
       tts_engine:
-        description: "Giọng đọc (vieneu | edge | fake)"
+        description: "Giọng đọc (gemini | vieneu | edge | fake)"
         required: false
-        default: "edge"
+        default: "vieneu"
       quality:
         description: "Chất lượng (1080p | 720p)"
         required: false
@@ -68,7 +68,7 @@ jobs:
             ~/.cache/huggingface
             ~/.cache/vieneu
             ~/.cache/ms-playwright
-          key: animacode-py312-${{ inputs.tts_engine }}-${{ hashFiles('render/requirements.txt') }}-v1
+          key: animacode-py312-${{ inputs.tts_engine }}-${{ hashFiles('render/requirements.txt') }}-v2
 
       - name: Install FFmpeg & Mesa WebGL
         run: bash .github/scripts/setup-mesa.sh
@@ -90,6 +90,7 @@ jobs:
           ASPECT: ${{ inputs.aspect }}
           TTS_ENGINE: ${{ inputs.tts_engine }}
           QUALITY: ${{ inputs.quality }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 - <<'PY'
           import json, os
@@ -165,7 +166,7 @@ KẾT: NGƯỜI THẬT THÀ | KHÔNG BAO GIỜ THIỆT"""
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ms-playwright
-          key: animacode-py312-${{ inputs.tts_engine }}-${{ hashFiles('render/requirements.txt') }}-v1
+          key: animacode-py312-${{ inputs.tts_engine }}-${{ hashFiles('render/requirements.txt') }}-v2
 
       - name: Install FFmpeg & Mesa WebGL
         run: bash .github/scripts/setup-mesa.sh

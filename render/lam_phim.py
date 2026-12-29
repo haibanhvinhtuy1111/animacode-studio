@@ -152,14 +152,15 @@ def resolve_dimensions(aspect: str, quality: str):
     return (1080, 1920) if is_vert else (1920, 1080)
 
 
-def synthesize_beats_audio(beats, work_dir: Path, engine_mode: str):
+def synthesize_beats_audio(beats, work_dir: Path, engine_mode: str, voice_clone_url: str = ""):
     """
     Voice-First synthesis supporting:
-      - vieneu: VieNeu-TTS (15+ Northern Vietnamese voices) + faster-whisper verification
-      - edge:   Free Microsoft Edge Neural Vietnamese TTS (fast & crisp)
+      - gemini: Gemini 2.5 Flash Expressive TTS (human-like Vietnamese acting with per-line cues, 0đ free tier)
+      - vieneu: VieNeu-TTS (15+ Northern Vietnamese voices + optional 5-10s human Voice Cloning) + faster-whisper QA
+      - edge:   Free Microsoft Edge Neural Vietnamese TTS (fast fallback)
       - fake:   Fast synthetic timing tone for visual verification
-    Returns (list of float32 mono arrays at 44.1kHz, list of exact durations, whisper QA log).
     """
+    import urllib.request
     import numpy as np
 
     rx, mp = load_pronunciation_dict()
@@ -173,18 +174,84 @@ def synthesize_beats_audio(beats, work_dir: Path, engine_mode: str):
             dur = max(1.6, words / 4.2 + 0.45)
             n = int(SR * dur)
             t = np.arange(n, dtype=np.float32) / SR
-            # Soft audible cadence pulse so lip-sync envelope still animates naturally!
             sig = (np.sin(2 * np.pi * 210 * t) * 0.08 * np.abs(np.sin(t * 11))).astype(np.float32)
             arrays.append(sig)
             durations.append(round(dur, 3))
         return arrays, durations, qa_report
 
-    if engine_mode == "vieneu":
+    if engine_mode == "gemini" and os.environ.get("GEMINI_API_KEY"):
+        api_key = os.environ["GEMINI_API_KEY"].strip()
+        try:
+            for idx, b in enumerate(beats):
+                cleaned = clean_vietnamese_for_tts(b["text"], rx, mp)
+                voice_name = b.get("voiceGemini") or ("Charon" if b.get("isNarrator") else "Puck")
+                direction = b.get("voiceDirection") or (
+                    "Đọc bằng giọng kể chuyện tiếng Việt tự nhiên, trầm ấm, có hơi thở và ngắt nghỉ như người thật."
+                )
+                prompt = f'{direction}\nChỉ đọc đúng lời thoại tiếng Việt sau:\n"{cleaned}"'
+                body = json.dumps({
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {
+                        "responseModalities": ["AUDIO"],
+                        "speechConfig": {
+                            "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}
+                        },
+                    },
+                }).encode("utf-8")
+
+                audio_arr = None
+                for model in ("gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview"):
+                    try:
+                        req = urllib.request.Request(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                            data=body,
+                            headers={"Content-Type": "application/json", "X-GOOG-API-Key": api_key},
+                        )
+                        with urllib.request.urlopen(req, timeout=45) as resp:
+                            res_json = json.loads(resp.read().decode("utf-8"))
+                        inline = res_json["candidates"][0]["content"]["parts"][0]["inlineData"]
+                        pcm = np.frombuffer(base64.b64decode(inline["data"]), dtype=np.int16).astype(np.float32) / 32768.0
+                        rate_m = re.search(r"rate=(\d+)", str(inline.get("mimeType", "")))
+                        in_sr = int(rate_m.group(1)) if rate_m else 24000
+                        if in_sr != SR and len(pcm) > 0:
+                            new_len = int(round(len(pcm) * SR / in_sr))
+                            pcm = np.interp(np.linspace(0, len(pcm) - 1, new_len), np.arange(len(pcm)), pcm).astype(np.float32)
+                        audio_arr = pcm
+                        break
+                    except Exception as merr:
+                        log(f"  Gemini TTS {model} câu {idx+1} lỗi:", merr)
+
+                if audio_arr is None or len(audio_arr) == 0:
+                    raise RuntimeError(f"Gemini TTS thất bại ở câu {idx+1}")
+                arrays.append(audio_arr)
+                durations.append(round(len(audio_arr) / SR, 3))
+                log(f"  Gemini TTS {idx+1}/{len(beats)} [{voice_name}] ({durations[-1]}s)")
+            return arrays, durations, qa_report
+        except Exception as exc:
+            log("Gemini TTS gặp sự cố, chuyển sang VieNeu / Edge-TTS:", exc)
+
+    if engine_mode in ("vieneu", "gemini"):
         try:
             from vieneu import Vieneu
 
             tts = Vieneu(precision="fp32")
             voices = [str(x[1] if isinstance(x, (list, tuple)) else x) for x in tts.list_preset_voices()]
+
+            # Optional Zero-Shot Human Voice Cloning from URL or render/giong_mau.wav
+            ref_wav = None
+            local_ref = Path(__file__).resolve().parent / "giong_mau.wav"
+            if voice_clone_url and voice_clone_url.startswith(("http://", "https://")):
+                try:
+                    dl_path = work_dir / "ref_clone.wav"
+                    urllib.request.urlretrieve(voice_clone_url, str(dl_path))
+                    ref_wav = str(dl_path)
+                    log("Đã tải file giọng mẫu người thật để nhân bản (Voice Cloning)!")
+                except Exception as cerr:
+                    log("Không tải được voiceCloneUrl, dùng giọng mẫu VieNeu sẵn có:", cerr)
+            elif local_ref.exists():
+                ref_wav = str(local_ref)
+                log("Dùng file giọng mẫu người thật render/giong_mau.wav!")
+
             whisper_model = None
             try:
                 from faster_whisper import WhisperModel
@@ -205,7 +272,10 @@ def synthesize_beats_audio(beats, work_dir: Path, engine_mode: str):
                 for k in range(takes):
                     p = str(work_dir / f"v_{idx:03d}_{k}.wav")
                     try:
-                        tts.save(tts.infer(cleaned, voice=chosen_voice), p)
+                        if ref_wav and b.get("isNarrator"):
+                            tts.save(tts.infer(cleaned, ref_audio=ref_wav), p)
+                        else:
+                            tts.save(tts.infer(cleaned, voice=chosen_voice), p)
                         arr = read_wav_float32(p)
                         if np.max(np.abs(arr)) > 0.01:
                             cand_paths.append(p)
@@ -240,7 +310,6 @@ def synthesize_beats_audio(beats, work_dir: Path, engine_mode: str):
         except Exception as exc:
             log("VieNeu chưa khả dụng, tự chuyển sang Edge-TTS Neural miễn phí:", exc)
 
-    # Edge-TTS Neural Vietnamese fallback (fast, 0đ, works everywhere!)
     import edge_tts
 
     async def gen_all_edge():
@@ -249,7 +318,7 @@ def synthesize_beats_audio(beats, work_dir: Path, engine_mode: str):
             voice = b.get("voiceEdge", "vi-VN-NamMinhNeural")
             mp3_path = str(work_dir / f"e_{idx:03d}.mp3")
             wav_path = str(work_dir / f"e_{idx:03d}.wav")
-            comm = edge_tts.Communicate(cleaned, voice, rate="+6%")
+            comm = edge_tts.Communicate(cleaned, voice, rate="+4%")
             await comm.save(mp3_path)
             subprocess.run(
                 [FF, "-v", "error", "-y", "-i", mp3_path, "-ar", str(SR), "-ac", "1", wav_path],
@@ -273,14 +342,33 @@ def generate_procedural_bgm_np(duration_sec: float, mood: str):
     t = np.arange(n, dtype=np.float32) / SR
     scale = np.array([261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25], dtype=np.float32)
     pat = [0, 2, 3, 5, 4, 3, 2, 1, 0, 3, 4, 5, 6, 5, 3, 2]
-    step_sec = 0.54
+    step_sec = 0.56
     steps = (t / step_sec).astype(np.int32)
     local = np.mod(t, step_sec)
     freqs = scale[[pat[s % len(pat)] for s in steps]]
-    env = np.minimum(1.0, local / 0.02) * np.exp(-local * 3.4)
-    pluck = np.sin(2 * np.pi * freqs * t) * env * 0.16
-    drone = np.sin(2 * np.pi * 130.81 * t) * 0.06
+    env = np.minimum(1.0, local / 0.022) * np.exp(-local * 3.2)
+    pluck = np.sin(2 * np.pi * freqs * t) * env * 0.14
+    drone = np.sin(2 * np.pi * 130.81 * t) * 0.055
     return (pluck + drone).astype(np.float32)
+
+
+def build_player_load_args(job: dict, engine: str, aspect: str, w: int, h: int, beat_durations=None, audio_envelope=None):
+    args = {
+        "script": job["script"],
+        "engine": engine,
+        "aspect": aspect,
+        "weather": job.get("weather", "auto"),
+        "customCharacters": job.get("customCharacters") or [],
+        "customSceneCode": job.get("customSceneCode") or "",
+        "voiceDirections": job.get("voiceDirections") or [],
+        "width": w,
+        "height": h,
+    }
+    if beat_durations is not None:
+        args["beatDurations"] = beat_durations
+    if audio_envelope is not None:
+        args["audioEnvelope"] = audio_envelope
+    return args
 
 
 def phase_voice(job: dict, tam_dir: Path):
@@ -296,7 +384,7 @@ def phase_voice(job: dict, tam_dir: Path):
     primary_aspect = aspects[0]
     quality = job.get("quality", os.environ.get("QUALITY", "1080p"))
     engine = job.get("engine", "anime3d")
-    tts_engine = job.get("tts_engine", os.environ.get("TTS_ENGINE", "edge"))
+    tts_engine = job.get("tts_engine", os.environ.get("TTS_ENGINE", "vieneu"))
     w, h = resolve_dimensions(primary_aspect, quality)
 
     httpd, port = start_static_dist_server()
@@ -307,27 +395,27 @@ def phase_voice(job: dict, tam_dir: Path):
             page.goto(f"http://127.0.0.1:{port}/?render=1", wait_until="networkidle")
             meta = page.evaluate(
                 "args => window.__ANIMA_PLAYER.load(args)",
-                {"script": job["script"], "engine": engine, "aspect": primary_aspect, "width": w, "height": h},
+                build_player_load_args(job, engine, primary_aspect, w, h),
             )
             beats = meta["beats"]
             log(f"Đã đọc kịch bản '{meta['title']}': {len(beats)} câu thoại ({', '.join(aspects)} · {engine})")
 
-            # 1) Voice-First synthesis & exact duration measurement
-            voice_arrays, durations, qa = synthesize_beats_audio(beats, tam_dir, tts_engine)
+            voice_arrays, durations, qa = synthesize_beats_audio(
+                beats, tam_dir, tts_engine, job.get("voiceCloneUrl", "")
+            )
 
-            # Build unified voice waveform with natural 0.16s pause between beats
-            gap = np.zeros(int(SR * 0.16), dtype=np.float32)
+            # Natural human breath pause (0.22s) between beats
+            gap = np.zeros(int(SR * 0.22), dtype=np.float32)
             padded_durations = []
             pieces = []
             for arr, d in zip(voice_arrays, durations):
                 pieces.append(arr)
                 pieces.append(gap)
-                padded_durations.append(round(d + 0.16, 3))
+                padded_durations.append(round(d + 0.22, 3))
 
             voice_mix = np.concatenate(pieces) if pieces else np.zeros(SR * 3, dtype=np.float32)
             total_sec = len(voice_mix) / SR
 
-            # 2) Compute 30Hz lip-sync amplitude envelope (ENV_) & smooth BGM auto-ducking!
             samples_per_30hz = SR // 30
             env_len = max(1, len(voice_mix) // samples_per_30hz)
             reshaped = np.abs(voice_mix[: env_len * samples_per_30hz].reshape(env_len, samples_per_30hz))
@@ -336,12 +424,11 @@ def phase_voice(job: dict, tam_dir: Path):
             norm_env = np.clip(raw_env / max(0.01, peak), 0.0, 1.0)
             audio_envelope = [round(float(x), 3) for x in norm_env]
 
-            # Auto-ducking BGM via uniform_filter1d (smooth cinema audio mix!)
             bgm = generate_procedural_bgm_np(total_sec, job.get("mood", "co-tich"))
             speech_activity = uniform_filter1d(np.abs(voice_mix), size=int(SR * 0.35))
-            duck_gain = np.where(speech_activity > 0.015, 0.35, 1.0).astype(np.float32)
+            duck_gain = np.where(speech_activity > 0.015, 0.32, 1.0).astype(np.float32)
             duck_gain = uniform_filter1d(duck_gain, size=int(SR * 0.25))
-            final_audio = np.clip(voice_mix + bgm[: len(voice_mix)] * duck_gain * 0.65, -0.98, 0.98)
+            final_audio = np.clip(voice_mix + bgm[: len(voice_mix)] * duck_gain * 0.6, -0.98, 0.98)
 
             wav_out = str(tam_dir / "mix.wav")
             m4a_out = str(tam_dir / "tieng.m4a")
@@ -367,18 +454,9 @@ def phase_voice(job: dict, tam_dir: Path):
                 check=True,
             )
 
-            # 3) Reload player with exact measured durations + render 3D cover thumbnail
             final_meta = page.evaluate(
                 "args => window.__ANIMA_PLAYER.load(args)",
-                {
-                    "script": job["script"],
-                    "engine": engine,
-                    "aspect": primary_aspect,
-                    "beatDurations": padded_durations,
-                    "audioEnvelope": audio_envelope,
-                    "width": w,
-                    "height": h,
-                },
+                build_player_load_args(job, engine, primary_aspect, w, h, padded_durations, audio_envelope),
             )
             cover_b64 = page.evaluate("() => window.__ANIMA_PLAYER.renderCoverJpeg(0.92)").split(",")[1]
             (tam_dir / "bia_doc.jpg").write_bytes(base64.b64decode(cover_b64))
@@ -463,15 +541,15 @@ def phase_chunk(tam_dir: Path, chunk_idx: int):
                 page.set_viewport_size({"width": w, "height": h})
                 page.evaluate(
                     "args => window.__ANIMA_PLAYER.load(args)",
-                    {
-                        "script": data["job"]["script"],
-                        "engine": data["engine"],
-                        "aspect": asp,
-                        "beatDurations": data["beatDurations"],
-                        "audioEnvelope": data["audioEnvelope"],
-                        "width": w,
-                        "height": h,
-                    },
+                    build_player_load_args(
+                        data["job"],
+                        data["engine"],
+                        asp,
+                        w,
+                        h,
+                        data["beatDurations"],
+                        data["audioEnvelope"],
+                    ),
                 )
 
                 proc = subprocess.Popen(
