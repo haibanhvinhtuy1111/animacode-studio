@@ -1,0 +1,228 @@
+name: Dung Phim 3D Anime Cloud (20 Luong)
+run-name: "AnimaCode ${{ inputs.job_id || github.run_number }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Mã phim"
+        required: false
+        default: "demo"
+      engine:
+        description: "Bộ máy vẽ (anime3d | story2d)"
+        required: false
+        default: "anime3d"
+      aspect:
+        description: "Khung hình (9:16 | 16:9 | both)"
+        required: false
+        default: "9:16"
+      tts_engine:
+        description: "Giọng đọc (vieneu | edge | fake)"
+        required: false
+        default: "edge"
+      quality:
+        description: "Chất lượng (1080p | 720p)"
+        required: false
+        default: "1080p"
+      job_json:
+        description: "Nội dung job JSON (để trống sẽ dựng kịch bản mẫu Chàng Tiều Phu)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  # =========================================================
+  # GIAI ĐOẠN 1: BUILD WEBGL BUNDLE + ĐỌC GIỌNG + CHIA 20 KHÚC
+  # =========================================================
+  giong:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      chunks: ${{ steps.split.outputs.chunks }}
+      tag: ${{ steps.split.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build Three.js & WebGL Player Bundle
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Python venv & TTS models
+        id: pycache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/venv
+            ~/.cache/huggingface
+            ~/.cache/vieneu
+            ~/.cache/ms-playwright
+          key: animacode-py312-${{ inputs.tts_engine }}-${{ hashFiles('render/requirements.txt') }}-v1
+
+      - name: Install FFmpeg & Mesa WebGL
+        run: bash .github/scripts/setup-mesa.sh
+
+      - name: Install Python Render Dependencies
+        if: steps.pycache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv ~/venv
+          ~/venv/bin/pip install -r render/requirements.txt
+          if [ "${{ inputs.tts_engine }}" = "vieneu" ]; then
+            ~/venv/bin/pip install vieneu==3.8.7 tokenizers==0.22.2 huggingface-hub==1.33.0 --extra-index-url https://download.pytorch.org/whl/cpu
+          fi
+          ~/venv/bin/playwright install chromium
+
+      - name: Phase 1 — Voice-First TTS, Whisper QA & Split Chunks
+        env:
+          JOB_JSON: ${{ inputs.job_json }}
+          ENGINE: ${{ inputs.engine }}
+          ASPECT: ${{ inputs.aspect }}
+          TTS_ENGINE: ${{ inputs.tts_engine }}
+          QUALITY: ${{ inputs.quality }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          raw = os.environ.get("JOB_JSON", "").strip()
+          if raw:
+            job = json.loads(raw)
+          else:
+            job = {
+              "id": "demo",
+              "engine": os.environ.get("ENGINE", "anime3d"),
+              "aspect": os.environ.get("ASPECT", "9:16"),
+              "mood": "co-tich",
+              "script": """TÊN: Chàng Tiều Phu Và Chiếc Rìu Vàng
+KHUNG: 9:16
+NHẠC: co-tich
+VAI: Khoai = chàng trai nghèo; Bụt = ông Bụt; Mẹ = mẹ nghèo
+
+CẢNH: bến sông, chiều | Khoai
+[Khoai: ôm đầu, sốc]
+KỂ: Chiều buông mây hồng rực rỡ trên bến sông vắng, chàng tiều phu lỡ tay làm rơi chiếc rìu xuống nước.
+Khoai (khóc, quỳ): Trời ơi! Nhà con chỉ có mỗi chiếc rìu sắt ấy thôi!
+VÀO: Bụt (hiền, làm phép, hào quang)
+Bụt (hiền, làm phép, cầm quả cầu phép): Vì sao con khóc? Để ta giúp con tìm lại nhé.
+Bụt (cười, cầm rìu vàng): Chiếc rìu vàng này có phải của con không?
+Khoai (buồn): Dạ không, rìu của con bằng sắt thôi ạ.
+Bụt (cười): Con thật thà lắm! Ta tặng con cả ba chiếc!
+
+KẾT: NGƯỜI THẬT THÀ | KHÔNG BAO GIỜ THIỆT"""
+            }
+          job["engine"] = os.environ.get("ENGINE") or job.get("engine", "anime3d")
+          job["aspect"] = os.environ.get("ASPECT") or job.get("aspect", "9:16")
+          job["quality"] = os.environ.get("QUALITY", "1080p")
+          job["tts_engine"] = os.environ.get("TTS_ENGINE", "edge")
+          open("job.json", "w", encoding="utf-8").write(json.dumps(job, ensure_ascii=False))
+          PY
+          ~/venv/bin/python -u render/lam_phim.py --giong job.json tam
+
+      - id: split
+        run: |
+          echo "chunks=$(cat tam/viec.json)" >> "$GITHUB_OUTPUT"
+          echo "tag=film-${{ inputs.job_id || github.run_number }}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: render-bundle
+          path: |
+            dist
+            tam/du_lieu.json
+            tam/tieng.m4a
+            tam/bia_doc.jpg
+          retention-days: 1
+
+  # =========================================================
+  # GIAI ĐOẠN 2: 20 MÁY VẼ SONG SONG PLAYWRIGHT 3D + FFMPEG
+  # =========================================================
+  hinh:
+    needs: giong
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        chunk: ${{ fromJSON(needs.giong.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: render-bundle
+          path: .
+
+      - name: Restore Cached Playwright Chromium
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: animacode-py312-${{ inputs.tts_engine }}-${{ hashFiles('render/requirements.txt') }}-v1
+
+      - name: Install FFmpeg & Mesa WebGL
+        run: bash .github/scripts/setup-mesa.sh
+
+      - name: Install Playwright
+        run: |
+          python3 -m pip install -q playwright --break-system-packages
+          playwright install chromium
+
+      - name: Phase 2 — Frame-Exact 3D Render Chunk ${{ matrix.chunk }}
+        run: |
+          ok=0
+          for attempt in 1 2 3; do
+            if python3 -u render/lam_phim.py --phan tam ${{ matrix.chunk }}; then
+              ok=1
+              break
+            fi
+            echo "Retry chunk ${{ matrix.chunk }} (attempt $attempt)"
+          done
+          [ "$ok" -eq 1 ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: tam/hinh_*.mp4
+          retention-days: 1
+
+  # =========================================================
+  # GIAI ĐOẠN 3: GHÉP MP4 + ĐẨY LÊN GITHUB RELEASES (KHO 0Đ)
+  # =========================================================
+  ghep:
+    needs: [giong, hinh]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: render-bundle
+          path: .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          merge-multiple: true
+          path: tam
+
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Phase 3 — Concat Chunks + Audio -> Final 1080p MP4
+        run: python3 -u render/lam_phim.py --ghep tam out
+
+      - name: Publish MP4 & 3D Cover to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.giong.outputs.tag }}
+        run: |
+          TITLE=$(python3 -c "import json; print(json.load(open('out/info.json'))['title'])")
+          gh release create "$TAG" out/*.mp4 out/*.jpg out/info.json \
+            --title "$TITLE ($TAG)" \
+            --notes "Phim dựng tự động bằng AnimaCode Studio (Three.js 3D Cel-Shading + Playwright + FFmpeg CRF 20)."
